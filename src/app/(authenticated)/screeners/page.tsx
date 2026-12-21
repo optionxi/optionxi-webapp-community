@@ -1,3 +1,5 @@
+'use client';
+
 import Link from "next/link";
 import { ContentLayout } from "@/components/admin-panel/content-layout";
 import {
@@ -8,9 +10,9 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator
 } from "@/components/ui/breadcrumb";
-import StockFilterAndDisplay from "./screener-dashboard";
+import ScanerDashboard from "./scaner-section";
 
-export default function ScreenersPage() {
+export default function ScanersPage() {
   return (
     <ContentLayout title="Screeners">
       <Breadcrumb>
@@ -27,7 +29,7 @@ export default function ScreenersPage() {
         </BreadcrumbList>
       </Breadcrumb>
       <br/>
-      <StockFilterAndDisplay/>
+      <ScanerDashboard/>
     </ContentLayout>
   );
-}  
+}

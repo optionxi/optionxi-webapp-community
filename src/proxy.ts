@@ -1,8 +1,27 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { getToken } from 'next-auth/jwt';
+
+// Routes that need a signed-in user. Edit this list to match your app.
+// Anything not listed stays public (the matcher below only decides where
+// this proxy runs, e.g. where the CSP header is added).
+const PROTECTED_PREFIXES = [
+    '/ai-assistant',
+    '/broker',
+    '/my-watchlist',
+    '/settings',
+    '/protected',
+];
+
+const isProtected = (pathname: string) =>
+    PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'));
+
+// Only same-site relative paths are accepted as a post-login destination.
+const safePath = (raw: string | null) =>
+    raw && raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\') ? raw : '/dashboard';
 
 export async function proxy(request: NextRequest) {
-    const { pathname } = new URL(request.url);
+    const { pathname, search } = request.nextUrl;
 
     // Real IP, when available (present in prod behind Vercel/proxy; often absent in local dev)
     const ip = request.headers.get('x-real-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
@@ -47,6 +66,28 @@ export async function proxy(request: NextRequest) {
         return NextResponse.redirect(new URL('/dashboard', request.url));
     }
 
+    // Server-side login checks: NextAuth's session cookie is the single source of truth.
+    if (pathname === '/login' || isProtected(pathname)) {
+        const token = await getToken({
+            req: request,
+            secret: process.env.NEXTAUTH_SECRET,
+            cookieName: 'optionxi.session-token',
+        });
+
+        // Already logged in: skip the login page.
+        if (pathname === '/login' && token) {
+            const destination = safePath(request.nextUrl.searchParams.get('callbackUrl'));
+            return NextResponse.redirect(new URL(destination, request.url));
+        }
+
+        // Not logged in: send to login and remember where they were going.
+        if (pathname !== '/login' && !token) {
+            const loginUrl = new URL('/login', request.url);
+            loginUrl.searchParams.set('callbackUrl', pathname + search);
+            return NextResponse.redirect(loginUrl);
+        }
+    }
+
     return response;
 }
 
@@ -67,7 +108,8 @@ export const config = {
         '/nifty-50',
         '/nifty-200',
         '/oi-changers',
-        '/scanners',
+        '/screeners',
+        '/screeners-pro',
         '/settings',
         '/short-buildup',
         '/stocks/:path*',

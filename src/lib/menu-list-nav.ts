@@ -94,8 +94,8 @@ export function getMenuListNavbar(): Menu[] {
           icon: Filter,
         },
         {
-          href: "/scanners",
-          label: "Scanners",
+          href: "/screeners-pro",
+          label: "Screeners Pro",
           icon: ScanLine,
         },
         {

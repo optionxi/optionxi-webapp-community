@@ -192,8 +192,8 @@ export function getMenuList(): Group[] {
           icon: Filter
         },
         {
-          href: "/scanners",
-          label: "Scanners",
+          href: "/screeners-pro",
+          label: "Screeners Pro",
           icon: TrendingUpDown
         },
         {

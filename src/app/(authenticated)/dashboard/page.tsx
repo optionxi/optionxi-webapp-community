@@ -20,6 +20,7 @@ import AiStockPicksCard from "./ai-stock-picked-section";
 import MarketSentimentCard from "./ai-index-picked-section";
 import StockPerformanceSectionHome from "./cust_stock_performance";
 import PortfolioSection from "./web_portfolio/web_portfolio_optionxi";
+import ToolsPage from "./tools_section_shelf";
 
 export default function DashboardPage() {
   return (
@@ -46,6 +47,7 @@ export default function DashboardPage() {
         {/* <WatchListCTA/> */}
         {/* <ToggleTools/> */}
         {/* <MarketSentimentCard /> */}
+        <ToolsPage/>
         
         <br/>
          <TopStocksTabs limit={10} />

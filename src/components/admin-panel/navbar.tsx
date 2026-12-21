@@ -23,9 +23,9 @@ export function Navbar({ }: NavbarProps) {
         <div className="lg:flex items-center space-x-4 lg:space-x-0 flex-1">
           <SheetMenu />
         </div>
-        <div className="w-full p-2">
+        {/* <div className="w-full p-2">
           {isSearchBarVisible && <SearchBarCustom />}
-        </div>
+        </div> */}
         <div className="flex items-center justify-end space-x-2">
           {/* Simple GitHub Button without API call */}
           {/* <GitHubButton/> */}

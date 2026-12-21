@@ -358,7 +358,7 @@ const StockFilterAndDisplay = () => {
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between gap-3">
             <CardTitle className="text-xl font-semibold tracking-tight sm:text-2xl">
-              Screener
+              Screener Pro
             </CardTitle>
             {(completeFilterCount > 0 || appliedPatterns.length > 0) && (
               <Button

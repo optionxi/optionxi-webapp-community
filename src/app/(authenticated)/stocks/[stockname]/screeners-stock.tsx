@@ -11,9 +11,9 @@ import {
   CalendarDays
 } from "lucide-react";
 import { Screener } from '@/datamodels/screeners_model';
-import { ScannerCard } from '../../scanners/custom-scanners-card';
+import { ScannerCard } from '../../screeners/custom-scanners-card';
 import { fetchScreenersForStock } from '@/lib/supabaseDB/supabase_screeners_stock';
-import { ScannerCardSkeletonStock } from '../../scanners/custom-screener-card-skelton-stock';
+import { ScannerCardSkeletonStock } from '../../screeners/custom-screener-card-skelton-stock';
 
 const TimeframeIcon = ({ timeframe }: { timeframe: string }) => {
   switch (timeframe) {

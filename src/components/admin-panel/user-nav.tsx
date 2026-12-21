@@ -75,6 +75,7 @@ export function UserNav() {
                     <AvatarImage
                       src={session.user?.image ?? "/assets/images/logo_xi.png"}
                       alt="User Avatar"
+                      referrerPolicy="no-referrer"
                     />
                     <AvatarFallback className="bg-transparent">
                       {session.user?.name?.[0] ?? "Akku"}

@@ -1,19 +1,26 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithCredential, User } from 'firebase/auth';
-import { useSession,  } from 'next-auth/react';
-import { FirebaseApp } from 'firebase/app';
-import { app, app2 } from './firebaseConfig';
-import { Session } from 'next-auth';
+'use client'
+
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
+import {
+  getAuth,
+  onAuthStateChanged,
+  signInWithCustomToken,
+  signOut as firebaseSignOut,
+  User,
+} from 'firebase/auth'
+import { signOut, useSession } from 'next-auth/react'
+import { Session } from 'next-auth'
+import { app, app2 } from './firebaseConfig'
 
 interface FirebaseAuthContextType {
-  firebaseUser: User | null;
-  firebaseUser2: User | null;
-  loading: boolean;
-  loading2: boolean;
+  firebaseUser: User | null
+  firebaseUser2: User | null
+  loading: boolean
+  loading2: boolean
 }
 
 interface SessionWithFirebaseToken extends Session {
-  firebaseToken?: string;
+  firebaseToken?: string
 }
 
 const FirebaseAuthContext = createContext<FirebaseAuthContextType>({
@@ -21,130 +28,97 @@ const FirebaseAuthContext = createContext<FirebaseAuthContextType>({
   firebaseUser2: null,
   loading: true,
   loading2: true,
-});
+})
 
-export const useFirebaseAuth = () => useContext(FirebaseAuthContext);
+export const useFirebaseAuth = () => useContext(FirebaseAuthContext)
 
 export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [firebaseUser2, setFirebaseUser2] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loading2, setLoading2] = useState(true);
-  const { data: session } = useSession();
+  const { data: session, status } = useSession()
+  const token = (session as SessionWithFirebaseToken | null)?.firebaseToken
 
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null)
+  const [firebaseUser2, setFirebaseUser2] = useState<User | null>(null)
+  const [authReady, setAuthReady] = useState(false) // both Firebase apps reported their initial state
+  const [failed, setFailed] = useState(false)
+
+  const attemptedToken = useRef<string | null>(null)
+  const loggedOutForMissingToken = useRef(false)
+
+  // 1) Subscribe once. The listeners only record state; they never sign in.
   useEffect(() => {
-    const auth = getAuth(app);
-    const auth2 = getAuth(app2);
+    let ready1 = false
+    let ready2 = false
+    const check = () => {
+      if (ready1 && ready2) setAuthReady(true)
+    }
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setFirebaseUser(user);
-        setLoading(false);
-      } else {
-        setLoading(false);
-         if (session?.firebaseToken) {
-            console.log('Attempting to sign in to Firebase app1 as user signedout...');
-            const success1 = await signInFirebaseWithNextAuthSession(
-              session as SessionWithFirebaseToken,
-              app
-            );
-
-            if (success1) {
-              console.log('Firebase RE sign-in successful');
-            } else {
-              console.warn('Firebase RE sign-in failed');
-            }
-          } 
-      }
-    });
-
-    const unsubscribe2 = onAuthStateChanged(auth2, async (user2) => {
-      if (user2) {
-        setFirebaseUser2(user2);
-        setLoading2(false);
-      } else {
-        setLoading2(false);
-        if (session?.firebaseToken) {
-          console.log('Attempting to sign in to Firebase app2 as user signedout...');
-          const success2 = await signInFirebaseWithNextAuthSession(
-            session as SessionWithFirebaseToken,
-            app2
-          );
-
-          if (success2) {
-            console.log('Firebase RE sign-in successful');
-            return true;
-          } else {
-            console.error('Firebase RE sign-in failed');
-            return false;
-          }
-        }
-      }
-    });
+    const unsubscribe1 = onAuthStateChanged(getAuth(app), (user) => {
+      setFirebaseUser(user)
+      ready1 = true
+      check()
+    })
+    const unsubscribe2 = onAuthStateChanged(getAuth(app2), (user) => {
+      setFirebaseUser2(user)
+      ready2 = true
+      check()
+    })
 
     return () => {
-      unsubscribe();
-      unsubscribe2();
-    };
-  }, [session]); // Added session to dependency array
+      unsubscribe1()
+      unsubscribe2()
+    }
+  }, [])
 
+  // 2) NextAuth says logged in but Firebase has no user: sign in (one attempt per token).
   useEffect(() => {
-    const signInBothApps = async () => {
-      if (loading || loading2 || !session?.firebaseToken) return;
+    if (!authReady || status !== 'authenticated') return
 
-      if (!firebaseUser || !firebaseUser2) {
-        console.log('Attempting to sign in to both Firebase apps...');
-        const success1 = await signInFirebaseWithNextAuthSession(
-          session as SessionWithFirebaseToken,
-          app
-        );
-        const success2 = await signInFirebaseWithNextAuthSession(
-          session as SessionWithFirebaseToken,
-          app2
-        );
-
-        if (success1 && success2) {
-          console.log('Signed in to both Firebase apps successfully');
-        } else {
-          console.error('Failed to sign in to one or both Firebase apps');
-        }
+    if (!token) {
+      // Logged in to NextAuth but the server could not mint a Firebase token.
+      // That state is unusable, so reset it instead of bouncing between pages.
+      if (!loggedOutForMissingToken.current) {
+        loggedOutForMissingToken.current = true
+        console.error('NextAuth session has no Firebase token, signing out')
+        signOut({ callbackUrl: '/login' })
       }
-    };
+      return
+    }
 
-    signInBothApps();
-  }, [session, firebaseUser, firebaseUser2, loading, loading2]);
+    if (firebaseUser && firebaseUser2) return
+    if (attemptedToken.current === token) return
+    attemptedToken.current = token
+    setFailed(false)
+
+    Promise.all([
+      firebaseUser ? null : signInWithCustomToken(getAuth(app), token),
+      firebaseUser2 ? null : signInWithCustomToken(getAuth(app2), token),
+    ]).catch((error) => {
+      console.error('Firebase sign-in failed', error)
+      setFailed(true)
+      // A network blip should not log the user out; anything else means the token is bad.
+      if (error?.code !== 'auth/network-request-failed') {
+        signOut({ callbackUrl: '/login' })
+      }
+    })
+  }, [authReady, status, token, firebaseUser, firebaseUser2])
+
+  // 3) NextAuth logged out: also clear Firebase so a different account can't inherit it.
+  useEffect(() => {
+    if (!authReady || status !== 'unauthenticated') return
+    if (firebaseUser) firebaseSignOut(getAuth(app)).catch(() => {})
+    if (firebaseUser2) firebaseSignOut(getAuth(app2)).catch(() => {})
+  }, [authReady, status, firebaseUser, firebaseUser2])
+
+  // "loading" is derived (not set inside an effect), so a guard never sees a
+  // gap between "auth state known" and "sign-in finished".
+  const waiting = (user: User | null) =>
+    status === 'authenticated' && !!token && !user && !failed
+  const loading = !authReady || status === 'loading' || waiting(firebaseUser)
+  const loading2 = !authReady || status === 'loading' || waiting(firebaseUser2)
 
   return (
     <FirebaseAuthContext.Provider value={{ firebaseUser, firebaseUser2, loading, loading2 }}>
       {children}
     </FirebaseAuthContext.Provider>
-  );
-};
-
-async function signInFirebaseWithNextAuthSession(
-  session: SessionWithFirebaseToken,
-  app: FirebaseApp
-): Promise<boolean> {
-  if (!session?.firebaseToken) {
-    console.error('No Firebase token found in session');
-    return false;
-  }
-
-  try {
-    const auth = getAuth(app);
-    console.log('Signing in to Firebase with the provided token...');
-    const credential = GoogleAuthProvider.credential(session.firebaseToken);
-    const result = await signInWithCredential(auth, credential);
-
-    if (result.user) {
-      console.log('Firebase sign-in successful');
-      return true;
-    } else {
-      console.error('Firebase sign-in failed');
-      return false;
-    }
-  } catch (error) {
-    console.error('Error signing in to Firebase:', error);
-    return false;
-  }
+  )
 }

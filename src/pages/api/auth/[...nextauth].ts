@@ -1,72 +1,90 @@
-import { cert, getApps, initializeApp } from 'firebase-admin/app';
-import NextAuth, {Account, Session } from "next-auth";
-import { JWT } from 'next-auth/jwt';
-import GoogleProvider from "next-auth/providers/google"
+import { getAuth } from 'firebase-admin/auth';
+import NextAuth, { NextAuthOptions } from 'next-auth';
+import GoogleProvider from 'next-auth/providers/google';
+import { ensureFirebaseAdmin } from '@/lib/firebase-admin';
 
-// Initialize Firebase Admin if it hasn't been already
-if (!getApps().length) {
-  initializeApp({
-    credential: cert({
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-      privateKey: process.env.FIREBASE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
-    }),
-  });
-}
-
-
-
-// Extend the Session type to include firebaseToken
-declare module "next-auth" {
+// Extend the Session / JWT types
+declare module 'next-auth' {
   interface Session {
     firebaseToken?: string;
-    // user: {
-    //   name?: string | null;
-    //   email?: string | null;
-    //   image?: string | null;
-    //   uid?: string; // Add Firebase user ID
-    // };
   }
 }
 
-export const NxtauthOptions = {
-  // Configure one or more authentication providers
+declare module 'next-auth/jwt' {
+  interface JWT {
+    firebaseUid?: string;
+  }
+}
+
+export const NxtauthOptions: NextAuthOptions = {
   providers: [
-     GoogleProvider({
-          clientId: process.env.GOOGLE_WEBCLIENT_ID!,
-          clientSecret: process.env.GOOGLE_WEBCLIENT_SECRET!,
-      }),
-    // ...add more providers here
+    GoogleProvider({
+      clientId: process.env.GOOGLE_WEBCLIENT_ID!,
+      clientSecret: process.env.GOOGLE_WEBCLIENT_SECRET!,
+    }),
   ],
 
+  // Must be identical in every environment, otherwise the session cookie
+  // can't be decoded and logged-in users look logged out.
+  secret: process.env.NEXTAUTH_SECRET,
+
+  pages: { signIn: '/login' },
+
+  cookies: {
+    sessionToken: {
+      name: 'optionxi.session-token',
+      options: {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        secure: process.env.NODE_ENV === 'production',
+      },
+    },
+  },
+
   callbacks: {
-    async session({ session,token, }: { session: Session, token: JWT}) {
-      if (session.user) {
-        // Generate a custom Firebase token
-        console.log("Session callback with user session found");
-        if(token.firebaseToken)
-        {
-          // console.log("Firebase token found")
-          session.firebaseToken = token.firebaseToken as string;
+    async jwt({ token }) {
+      // Resolve the Firebase UID once per session and keep it in the JWT.
+      // Looking the user up by email keeps existing users on their current UID,
+      // so data keyed by uid stays attached. New users get a Firebase account.
+      if (!token.firebaseUid && token.email) {
+        try {
+          ensureFirebaseAdmin();
+          const admin = getAuth();
+          const firebaseUser =
+            (await admin.getUserByEmail(token.email).catch(() => null)) ??
+            (await admin.createUser({
+              email: token.email,
+              emailVerified: true,
+              displayName: token.name ?? undefined,
+              photoURL: token.picture ?? undefined,
+            }));
+          token.firebaseUid = firebaseUser.uid;
+        } catch (error) {
+          console.error('Could not resolve Firebase user for session', error);
         }
-        else
-        {
-          console.error("Firebase token missing in nxt auth");
+      }
+      return token;
+    },
+
+    async session({ session, token }) {
+      if (session.user && token.firebaseUid) {
+        try {
+          ensureFirebaseAdmin();
+          // Custom tokens are signed locally and are valid for 1 hour from creation.
+          // A new one is minted on every session read, so the client always gets a fresh one.
+          // If your database rules use auth.token.email, pass it as a developer claim:
+          //   createCustomToken(token.firebaseUid, { email: token.email })
+          session.firebaseToken = await getAuth().createCustomToken(token.firebaseUid);
+        } catch (error) {
+          console.error('Could not create Firebase custom token', error);
         }
+      } else if (session.user) {
+        console.error('Firebase UID missing in NextAuth token');
       }
       return session;
     },
+  },
+};
 
-      async jwt({ token, account }:{token: JWT,account: Account | null}) {
-        // Store the ID token in the JWT when signing in
-        if (account && account.provider === "google" && account.id_token) {
-          token.firebaseToken = account.id_token;
-        }
-        return token;
-      },
-      
-    }
-  }
-
-export default NextAuth(NxtauthOptions)
-
+export default NextAuth(NxtauthOptions);
