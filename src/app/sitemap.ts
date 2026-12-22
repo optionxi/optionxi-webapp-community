@@ -1,133 +1,53 @@
-// app/sitemap.ts
-import { getAllStockSymbols, NIFTY200_STOCKS, NIFTY50_STOCKS } from '@/datamodels/constants'
-import { MetadataRoute } from 'next'
+import type { MetadataRoute } from 'next'
+import { cleanSymbol, slugify } from '@/lib/slug'
+import { getSectors, supabasePublic } from '@/lib/supabase-public'
+
+export const revalidate = 86400
+
+const baseUrl = 'https://app.optionxi.com'
+
+async function getStockNames() {
+  const supabase = supabasePublic()
+  const names: string[] = []
+
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('generated_values')
+      .select('stckname')
+      .order('stckname')
+      .range(from, from + 999)
+    if (error) throw new Error(`Sitemap stock fetch failed: ${error.message}`)
+
+    names.push(...data.map((r) => cleanSymbol(r.stckname)))
+    if (data.length < 1000) break
+  }
+
+  return [...new Set(names)]
+}
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = 'https://app.optionxi.com'
-  const stockNames = await getAllStockSymbols()
+  const [stocks, sectors] = await Promise.all([getStockNames(), getSectors()])
+  const lastModified = new Date()
 
-  // Base routes
-  const routes = [
-    {
-      url: baseUrl,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 1,
-    },
-    {
-      url: `${baseUrl}/alerts`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/dashboard`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/heatmap`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/long-buildup`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/my-watchlist`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/oi-changers`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/scanners`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/screeners`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/short-buildup`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/top-gainers`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/top-losers`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/volume-changers`,
-      lastModified: new Date(),
-      changeFrequency: 'daily' as const,
-      priority: 0.8,
-    },
+  const entry = (path: string, priority: number) => ({
+    url: `${baseUrl}${path}`,
+    lastModified,
+    changeFrequency: 'daily' as const,
+    priority,
+  })
+
+  const staticPaths = [
+    '/alerts', '/dashboard', '/heatmap', '/long-buildup', '/my-watchlist',
+    '/oi-changers', '/scanners', '/screeners', '/sectors', '/short-buildup',
+    '/top-gainers', '/top-losers', '/volume-changers',
   ]
 
-  // Generate Nifty50 stock-specific routes
-  const nifty50Routes = NIFTY50_STOCKS.map(stock => ({
-    url: `${baseUrl}/nifty-50/${encodeURIComponent(stock.toUpperCase().split(":")[1].split("-")[0])}`,
-    lastModified: new Date(),
-    changeFrequency: 'daily' as const,
-    priority: 0.9,
-  }))
-
-  // Generate Nifty200 stock-specific routes
-  const nifty200Routes = NIFTY200_STOCKS.map(stock => ({
-    url: `${baseUrl}/nifty-200/${encodeURIComponent(stock.toUpperCase().split(":")[1].split("-")[0])}`,
-    lastModified: new Date(),
-    changeFrequency: 'daily' as const,
-    priority: 0.9,
-  }))
-
-  // Generate general stock-specific routes
-  const stockRoutes = stockNames.map(stock => ({
-    url: `${baseUrl}/stocks/${stock.toUpperCase()}`,
-    lastModified: new Date(),
-    changeFrequency: 'daily' as const,
-    priority: 0.9,
-  }))
-
-   // Generate general stock-specific routes
-   const stockfinancialRoutes = stockNames.map(stock => ({
-    url: `${baseUrl}/financials/${stock.toUpperCase()}`,
-    lastModified: new Date(),
-    changeFrequency: 'daily' as const,
-    priority: 0.9,
-  }))
-
-   // Generate general stock-specific routes
-   const stockalertsRoutes = stockNames.map(stock => ({
-    url: `${baseUrl}/alerts/${stock.toUpperCase()}`,
-    lastModified: new Date(),
-    changeFrequency: 'daily' as const,
-    priority: 0.9,
-  }))
-
-  // Combine all routes together
-  return [...routes, ...nifty50Routes, ...nifty200Routes, ...stockRoutes, ...stockfinancialRoutes,...stockalertsRoutes]
+  return [
+    entry('', 1),
+    ...staticPaths.map((p) => entry(p, 0.8)),
+    ...sectors.map((s) => entry(`/sectors/${slugify(s)}`, 0.8)),
+    ...['stocks', 'financials', 'alerts'].flatMap((section) =>
+      stocks.map((s) => entry(`/${section}/${encodeURIComponent(s)}`, 0.9))
+    ),
+  ]
 }

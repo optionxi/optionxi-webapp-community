@@ -9,10 +9,19 @@ import {
   BreadcrumbSeparator
 } from "@/components/ui/breadcrumb";
 import StrategyBuilder from "./strategy-builder-section";
+import { getInitialData } from "./initial-data";
 
-export default function ScreenersPage() {
+export const dynamic = "force-dynamic";
+
+export default async function ScreenersPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ index?: string; date?: string; time?: string }>;
+}) {
+  const initial = await getInitialData(await searchParams);
+
   return (
-    <ContentLayout title="Screeners">
+    <ContentLayout title="Strategy Builder">
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
@@ -26,8 +35,9 @@ export default function ScreenersPage() {
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <br/>
-      <StrategyBuilder/>
+      <div className="mt-4">
+        <StrategyBuilder initial={initial} />
+      </div>
     </ContentLayout>
   );
-}  
+}

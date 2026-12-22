@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   TrendingUp,
   TrendingDown,
@@ -15,9 +14,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Screener } from '@/datamodels/screeners_model';
-import { fetchScreeners } from '@/lib/supabaseDB/supabase_screeners';
 import { ScannerCard } from './custom-scanners-card';
-import { ScannerCardSkeleton } from './custom-screener-card-skelton';
 
 const BULLISH = '#3DDC84';
 const BEARISH = '#FF5C7A';
@@ -38,15 +35,19 @@ const TimeframeIcon = ({ timeframe }: { timeframe: string }) => {
 
 // Animates a number counting up to `target` — used for the header's live signal count.
 const useOdometer = (target: number, duration = 500) => {
-  const [value, setValue] = useState(0);
+  const [value, setValue] = useState(target);
+  const from = useRef(target);
   useEffect(() => {
+    const begin = from.current;
+    from.current = target;
+    if (begin === target) return;
     let start: number | null = null;
     let raf: number;
     const step = (ts: number) => {
       if (start === null) start = ts;
       const progress = Math.min((ts - start) / duration, 1);
       const eased = 1 - Math.pow(1 - progress, 3);
-      setValue(Math.round(eased * target));
+      setValue(Math.round(begin + eased * (target - begin)));
       if (progress < 1) raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
@@ -56,41 +57,23 @@ const useOdometer = (target: number, duration = 500) => {
 };
 
 // NSE/BSE cash market hours: Mon–Fri, 9:15–15:30 IST.
-const useMarketStatus = () => {
-  const [status, setStatus] = useState({ open: false, label: 'Market Closed' });
-  useEffect(() => {
-    const compute = () => {
-      const ist = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-      const day = ist.getDay();
-      const minutes = ist.getHours() * 60 + ist.getMinutes();
-      const open = day >= 1 && day <= 5 && minutes >= 555 && minutes <= 930;
-      setStatus({ open, label: open ? 'Market Open' : 'Market Closed' });
-    };
-    compute();
-    const id = setInterval(compute, 60_000);
-    return () => clearInterval(id);
-  }, []);
-  return status;
+const getMarketStatus = (now: number) => {
+  const ist = new Date(new Date(now).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const day = ist.getDay();
+  const minutes = ist.getHours() * 60 + ist.getMinutes();
+  const open = day >= 1 && day <= 5 && minutes >= 555 && minutes <= 930;
+  return { open, label: open ? 'Market Open' : 'Market Closed' };
 };
 
-const ScreenerSectionSkeleton = () => (
-  <div className="space-y-8">
-    {[0, 1].map((i) => (
-      <div key={i}>
-        <div className="flex items-center gap-2 mb-3">
-          <Skeleton className="h-3.5 w-3.5 rounded-full" />
-          <Skeleton className="h-3 w-16" />
-          <span className="h-px flex-1 bg-border" />
-        </div>
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {[0, 1, 2].map((j) => (
-            <ScannerCardSkeleton key={j} />
-          ))}
-        </div>
-      </div>
-    ))}
-  </div>
-);
+const useMarketStatus = (serverNow: number) => {
+  const [now, setNow] = useState(serverNow);
+  useEffect(() => {
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  return getMarketStatus(now);
+};
 
 const EmptyState = ({ type }: { type: 'bullish' | 'bearish' }) => (
   <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-border rounded-xl">
@@ -100,13 +83,13 @@ const EmptyState = ({ type }: { type: 'bullish' | 'bearish' }) => (
   </div>
 );
 
-const ErrorState = ({ message }: { message: string }) => (
+const ErrorState = ({ message, onRetry }: { message: string; onRetry: () => void }) => (
   <div className="flex flex-col items-center justify-center py-16 text-center border border-destructive/30 bg-destructive/5 rounded-xl">
     <AlertTriangle className="h-8 w-8 text-destructive mb-3" />
     <p className="text-sm font-medium text-foreground">Couldn&apos;t load screeners</p>
     <p className="text-xs text-muted-foreground mt-1">{message}</p>
     <button
-      onClick={() => window.location.reload()}
+      onClick={onRetry}
       className="mt-4 inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wide px-3 py-1.5 rounded-full border border-border hover:bg-secondary transition-colors"
     >
       <RefreshCw className="h-3 w-3" /> Retry
@@ -114,42 +97,25 @@ const ErrorState = ({ message }: { message: string }) => (
   </div>
 );
 
-const ScannerDashboard = () => {
+interface DashboardProps {
+  bullishScreeners: Screener[];
+  bearishScreeners: Screener[];
+  error: string | null;
+  now: number;
+}
+
+const ScannerDashboard = ({ bullishScreeners, bearishScreeners, error, now }: DashboardProps) => {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const categoryFromURL = searchParams?.get("category") || "bullish";
+  const categoryFromURL = searchParams?.get('category') === 'bearish' ? 'bearish' : 'bullish';
 
-  const [bullishScreeners, setBullishScreeners] = useState<Screener[]>([]);
-  const [bearishScreeners, setBearishScreeners] = useState<Screener[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const marketStatus = useMarketStatus(now);
 
-  const marketStatus = useMarketStatus();
-
-  useEffect(() => {
-    const loadScreeners = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const [bullishData, bearishData] = await Promise.all([
-          fetchScreeners('bullish'),
-          fetchScreeners('bearish'),
-        ]);
-        setBullishScreeners(bullishData);
-        setBearishScreeners(bearishData);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load screeners');
-      } finally {
-        setLoading(false);
-      }
-    };
-    loadScreeners();
-  }, []);
-
+  // Both lists are already here, so switching tabs only updates the URL (no refetch).
   const handleTabChange = (value: string) => {
-    const current = new URLSearchParams(searchParams ? Array.from(searchParams.entries()) : []);
-    current.set("category", value);
-    router.push(`?${current.toString()}`);
+    const current = new URLSearchParams(searchParams?.toString());
+    current.set('category', value);
+    window.history.pushState(null, '', `?${current.toString()}`);
   };
 
   const groupScreenersByTimeframe = (screeners: Screener[]) =>
@@ -214,7 +180,7 @@ const ScannerDashboard = () => {
         </div>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {screeners.map((screener) => (
-            <ScannerCard key={screener.id} screener={screener} type={type} category={categoryFromURL} />
+            <ScannerCard key={screener.id} screener={screener} type={type} category={categoryFromURL} now={now} />
           ))}
         </div>
       </section>
@@ -222,8 +188,7 @@ const ScannerDashboard = () => {
   };
 
   const renderCategoryContent = (grouped: Record<string, Screener[]>, type: 'bullish' | 'bearish', hasAny: boolean) => {
-    if (loading) return <ScreenerSectionSkeleton />;
-    if (error) return <ErrorState message={error} />;
+    if (error) return <ErrorState message={error} onRetry={() => router.refresh()} />;
     if (!hasAny) return <EmptyState type={type} />;
     return (
       <>
@@ -262,7 +227,7 @@ const ScannerDashboard = () => {
         </div>
       </div>
 
-      <Tabs defaultValue={categoryFromURL} className="space-y-6" onValueChange={handleTabChange}>
+      <Tabs value={categoryFromURL} className="space-y-6" onValueChange={handleTabChange}>
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <TabsList className="inline-flex h-10 items-center rounded-full bg-secondary/50 p-1">
             <TabsTrigger
@@ -281,7 +246,7 @@ const ScannerDashboard = () => {
             </TabsTrigger>
           </TabsList>
 
-          {!loading && !error && (
+          {!error && (
             <div className="flex items-baseline gap-1.5 font-mono">
               <span className="text-2xl font-semibold tabular-nums" style={{ color: accent }}>
                 {animatedTotal}

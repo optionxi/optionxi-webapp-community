@@ -3,6 +3,7 @@
 import { useState, useRef } from "react";
 import { Search, TrendingUp, TrendingDown, X } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { FallbackImage } from "@/components/custom/cust_fallback_image";
 
 const QUICK_PICKS = [
   { sym: "RELIANCE", label: "Reliance" },
@@ -22,18 +23,6 @@ const TRENDING = [
   { sym: "HCLTECH",    name: "HCL Technologies",     price: 1562.10, chg: +0.73 },
   { sym: "ONGC",       name: "ONGC",                 price:  264.80, chg: -1.22 },
 ];
-
-const LOGO_COLORS = [
-  ["bg-blue-50  text-blue-700",   "dark:bg-blue-950  dark:text-blue-300"],
-  ["bg-emerald-50 text-emerald-700", "dark:bg-emerald-950 dark:text-emerald-300"],
-  ["bg-violet-50 text-violet-700", "dark:bg-violet-950 dark:text-violet-300"],
-  ["bg-orange-50 text-orange-700", "dark:bg-orange-950 dark:text-orange-300"],
-  ["bg-amber-50 text-amber-700",  "dark:bg-amber-950  dark:text-amber-300"],
-];
-
-function initials(name: string) {
-  return name.split(" ").slice(0, 2).map((w) => w[0]).join("").toUpperCase();
-}
 
 async function meiliSearch(query: string): Promise<StockHit[]> {
   const res = await fetch("/api/search", {
@@ -63,7 +52,7 @@ export function StockSearchEmptyState() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const navigate = (sym: string) => {
-    router.push(`?symbol=${sym.toUpperCase()}`);
+    router.push(`?symbol=${encodeURIComponent(sym.toUpperCase())}`);
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -133,16 +122,13 @@ export function StockSearchEmptyState() {
             const name = s.name ?? s.full_stock_name ?? sym;
             const pct  = s.percent_change;
             const up   = (pct ?? 0) >= 0;
-            const [light, dark] = LOGO_COLORS[i % LOGO_COLORS.length];
             return (
               <button
                 key={s.symbol}
                 onClick={() => navigate(sym)}
                 className="w-full flex items-center gap-3 px-4 py-3 border-b border-border last:border-0 hover:bg-muted/50 transition-colors text-left"
               >
-                <div className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-semibold shrink-0 ${light} ${dark}`}>
-                  {initials(name)}
-                </div>
+                <FallbackImage src={`/assets/stockimages/${sym}.png`} alt="" width={36} height={36} className="shrink-0 rounded-lg border border-border" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-foreground truncate">{name}</p>
                   <p className="text-xs text-cyan-500">{sym}</p>
@@ -185,16 +171,13 @@ export function StockSearchEmptyState() {
             <div className="rounded-xl border border-border bg-card overflow-hidden">
               {TRENDING.map((s, i) => {
                 const up = s.chg >= 0;
-                const [light, dark] = LOGO_COLORS[i % LOGO_COLORS.length];
                 return (
                   <button
                     key={s.sym}
                     onClick={() => navigate(s.sym)}
                     className="w-full flex items-center gap-3 px-4 py-3 border-b border-border last:border-0 hover:bg-muted/50 transition-colors text-left"
                   >
-                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-semibold shrink-0 ${light} ${dark}`}>
-                      {initials(s.name)}
-                    </div>
+                    <FallbackImage src={`/assets/stockimages/${s.sym}.png`} alt="" width={36} height={36} className="shrink-0 rounded-lg border border-border" />
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium text-foreground">{s.name}</p>
                       <p className="text-xs text-cyan-500">{s.sym}</p>

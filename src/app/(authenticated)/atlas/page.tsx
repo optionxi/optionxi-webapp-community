@@ -8,9 +8,16 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator
 } from "@/components/ui/breadcrumb";
-import AtlasOutputDisplay from "./atlas-section";
+import AtlasSection from "./atlas-server";
+import { parseFilters, type SearchParams } from "./atlas-helpers";
 
-export default function AtlasPage() {
+export default async function AtlasPage({
+  searchParams
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
+  const filters = parseFilters(await searchParams);
+
   return (
     <ContentLayout title="Atlas">
       <Breadcrumb>
@@ -26,8 +33,8 @@ export default function AtlasPage() {
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <br/>
-      <AtlasOutputDisplay/>
+      <br />
+      <AtlasSection filters={filters} />
     </ContentLayout>
   );
 }

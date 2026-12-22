@@ -107,11 +107,11 @@ export function getMenuList(): Group[] {
           label: "Stock performance",
           icon: ChartArea,
         },
-        //  {
-        //   href: "/sector-performance",
-        //   label: "Sector performance",
-        //   icon: ChartArea,
-        // },
+         {
+          href: "/sectors",
+          label: "Sector performance",
+          icon: ChartArea,
+        },
         {
           href: "",
           label: "Top Gainers",

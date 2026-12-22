@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from "next/link";
 import { Clock, Info, Zap } from "lucide-react";
-import { formatDistanceToNow } from 'date-fns';
+import { formatDistance } from 'date-fns';
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ interface ScannerCardProps {
   type: 'bullish' | 'bearish';
   defaultExpanded?: boolean;
   category?: string;
+  now: number; // server render time, keeps hydration identical
 }
 
 const ACCENT = {
@@ -38,8 +39,12 @@ export const ScannerCard: React.FC<ScannerCardProps> = ({
   type,
   defaultExpanded = false,
   category = 'bullish',
+  now: serverNow,
 }) => {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+
+  const [now, setNow] = useState(serverNow);
+  useEffect(() => setNow(Date.now()), [serverNow]);
 
   useEffect(() => {
     setIsExpanded(defaultExpanded);
@@ -53,8 +58,8 @@ export const ScannerCard: React.FC<ScannerCardProps> = ({
 
   const accent = ACCENT[type];
   const lastUpdate = new Date(screener.last_update);
-  const timeAgo = formatDistanceToNow(lastUpdate, { addSuffix: true });
-  const minutesAgo = (Date.now() - lastUpdate.getTime()) / 60_000;
+  const timeAgo = formatDistance(lastUpdate, now, { addSuffix: true });
+  const minutesAgo = (now - lastUpdate.getTime()) / 60_000;
   const isLive = minutesAgo <= LIVE_WINDOW_MINUTES;
   const isHot = screener.signal_count >= HOT_THRESHOLD;
   const slug = screener.name.toLowerCase().replace(/\s+/g, '-');
@@ -67,7 +72,7 @@ export const ScannerCard: React.FC<ScannerCardProps> = ({
       <CardContent className="pt-5 pb-4">
         <div className="flex items-start justify-between gap-3">
           <Link
-            href={{ pathname: `/scanners/${slug}`, query: { category } }}
+            href={{ pathname: `/screeners/${slug}`, query: { category } }}
             className="flex-1 min-w-0"
           >
             <div className="flex items-center gap-2 mb-1.5">

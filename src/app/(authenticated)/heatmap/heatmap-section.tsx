@@ -7,7 +7,6 @@ import React, { useState, useEffect } from 'react';
 import { DataStockModel } from '@/datamodels/stock_model';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import PaginationHeatmap from '@/components/custom/cust_heatmap_pagination';
-import { NIFTY200_STOCKS, NIFTY50_STOCKS } from '@/datamodels/constants';
 import { useSearchParams } from 'next/navigation';
 import NoResultFound from '@/components/custom/no_result_found';
 import CustomScreenerItemLoading from '@/components/custom/cust_screener_item_loading';
@@ -15,6 +14,7 @@ import StockDetailsDrawer from '@/components/custom/cust_stock_details_sheet';
 import CustSearchBar from '@/components/custom/cust_searchbar';
 import CustomStockItemHeatMap from '@/components/custom/cust_stock_item_heatmap';
 import { fetchLiveStockData } from '@/lib/supabaseDB/supabase_livestocks';
+import { fetchIndexSets, toTicker } from '@/lib/supabaseDB/supabase_index';
 
 const RANGE_BUTTONS = [
   { label: 'Above +15%', range: [15, Infinity], color: '#4CAF50' },
@@ -30,11 +30,6 @@ const RANGE_BUTTONS = [
 ];
 
 const ITEMS_PER_PAGE_OPTIONS = [50, 100, 200, 'All'];
-
-const NIFTY_OPTIONS = {
-  'NIFTY50': NIFTY50_STOCKS,
-  'NIFTY200': NIFTY200_STOCKS // Add more stocks as needed
-};
 
 export default function HeatmapPage() 
   {
@@ -56,6 +51,7 @@ export default function HeatmapPage()
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState<number | 'All'>(50);
   const [selectedNifty, setSelectedNifty] = useState<string | null>(null);
+  const [indexSets, setIndexSets] = useState<Record<string, Set<string>>>({});
   // const [selectedSector, setSelectedSector] = useState<string | null>(null);
 
 useEffect(() => {
@@ -75,6 +71,12 @@ useEffect(() => {
   };
 
   fetchData();
+}, []);
+
+useEffect(() => {
+  fetchIndexSets()
+    .then(setIndexSets)
+    .catch((e) => console.error('Error fetching indices:', e));
 }, []);
 
 
@@ -98,11 +100,9 @@ useEffect(() => {
         stock.pcnt >= min && stock.pcnt <= max
       );
     }
-    if (selectedNifty && selectedNifty !== 'all') {
-      const niftyStocks = NIFTY_OPTIONS[selectedNifty as keyof typeof NIFTY_OPTIONS];
-      filtered = filtered.filter(stock =>
-        niftyStocks.some(niftyStock => stock.stckname.includes(niftyStock))
-      );
+    const members = selectedNifty ? indexSets[selectedNifty] : undefined;
+    if (members) {
+      filtered = filtered.filter((stock) => members.has(toTicker(stock.stckname)));
     }
     // if (selectedSector && selectedSector !== 'all') {
     //   filtered = filtered.filter(stock => stock.sec === selectedSector);
@@ -110,7 +110,7 @@ useEffect(() => {
     setFilteredStocks(filtered);
     setCurrentPage(1); // Reset to first page on new filter
   // }, [search, selectedRange, selectedScreenerStocks, selectedNifty, selectedSector]);
-}, [search, selectedRange, selectedScreenerStocks, selectedNifty]);
+}, [search, selectedRange, selectedScreenerStocks, selectedNifty, indexSets]);
 
   const handleStockClick = (stock: DataStockModel) => {
     setDrawerStock(stock);
@@ -203,7 +203,7 @@ useEffect(() => {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Stocks</SelectItem>
-            {Object.keys(NIFTY_OPTIONS).map((option) => (
+            {Object.keys(indexSets).map((option) => (
               <SelectItem key={option} value={option}>
                 {option}
               </SelectItem>

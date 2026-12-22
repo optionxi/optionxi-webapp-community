@@ -6,16 +6,26 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { fetchStockFinancials } from '@/lib/supabaseDB/supabase_financials';
 import { StockFinancial } from '@/datamodels/financial_model';
 import { Badge } from '@/components/ui/badge';
-import { ArrowUp, ArrowDown, Book } from 'lucide-react';
+import { ArrowUp, ArrowDown, Book, FileX } from 'lucide-react';
 import { Separator } from '../ui/separator';
 import { CurrentRatioInfo, DebtToAssetsInfo, StockholdersEquityInfo, TotalAssetsInfo, TotalDebtInfo, WorkingCapitalInfo } from './info_button';
 import { formatNumberRupees } from '@/lib/supabaseDB/helper_formatdata';
 import Link from 'next/link';
-import EmptyState from '@/app/(authenticated)/atlas/atlas-empty-result';
 
 interface StockFinancialsProps {
   stockname: string;
 }
+
+const EmptyState = ({ message }: { message: string }) => {
+  return (
+    <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+      <div className="rounded-full bg-muted p-4 mb-4">
+        <FileX className="h-8 w-8 text-muted-foreground" />
+      </div>
+      <p className="text-sm text-muted-foreground max-w-md">{message}</p>
+    </div>
+  );
+};
 
 const StockFinancials = ({ stockname }: StockFinancialsProps) => {
   const [financials, setFinancials] = useState<StockFinancial | null>(null);
@@ -33,7 +43,7 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
         }
       } catch (err) {
         setError('An error occurred while fetching data');
-        console.log("Error:"+err);
+        console.log("Error:" + err);
       } finally {
         setLoading(false);
       }
@@ -66,9 +76,10 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
       </div>
     );
   };
+
   return (
     <div className="w-full">
-       <div className="flex items-center justify-between p-4 border-b border-border">
+      <div className="flex items-center justify-between p-4 border-b border-border">
         <div className="flex items-center gap-3">
           <Book className="h-5 w-5 text-primary" />
           <CardTitle className="text-xl font-semibold tracking-tight">
@@ -84,31 +95,31 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
           </div>
         </Link>
       </div>
-        <br/>
-        <div>
-          {loading ? (
-            <Card className="mt-6 bg-card dark:bg-card">
-              <CardHeader>
-                <CardTitle className="text-foreground dark:text-foreground">
-                  Latest News
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-6">
-                  {[...Array(3)].map((_, i) => (
-                    <div key={i} className="space-y-2">
-                      <Skeleton className="h-4 w-3/4 bg-muted dark:bg-muted" />
-                      <Skeleton className="h-4 w-full bg-muted dark:bg-muted" />
-                      <Skeleton className="h-4 w-full bg-muted dark:bg-muted" />
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          ) : error ? (
-            <EmptyState message={`${error} for ${stockname}`}/>
-          ) : (
-            <div className="space-y-6 text-foreground dark:text-foreground">
+      <br />
+      <div>
+        {loading ? (
+          <Card className="mt-6 bg-card dark:bg-card">
+            <CardHeader>
+              <CardTitle className="text-foreground dark:text-foreground">
+                Latest News
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-6">
+                {[...Array(3)].map((_, i) => (
+                  <div key={i} className="space-y-2">
+                    <Skeleton className="h-4 w-3/4 bg-muted dark:bg-muted" />
+                    <Skeleton className="h-4 w-full bg-muted dark:bg-muted" />
+                    <Skeleton className="h-4 w-full bg-muted dark:bg-muted" />
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        ) : error ? (
+          <EmptyState message={`${error} for ${stockname}`} />
+        ) : (
+          <div className="space-y-6 text-foreground dark:text-foreground">
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-3 gap-4">
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
@@ -124,14 +135,12 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
                   {renderGrowthIndicator(financials?.total_assets_growth)}
                 </CardContent>
               </Card>
-      
+
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-lg">Total Debt</CardTitle>
                   <div className="flex-shrink-0">
-                    <TotalDebtInfo 
-                      growth={financials?.debt_growth || 0}
-                    />
+                    <TotalDebtInfo growth={financials?.debt_growth || 0} />
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -141,7 +150,7 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
                   {renderGrowthIndicator(financials?.debt_growth)}
                 </CardContent>
               </Card>
-      
+
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-lg">Working Capital</CardTitle>
@@ -156,7 +165,7 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
                   {renderGrowthIndicator(financials?.working_capital_growth)}
                 </CardContent>
               </Card>
-      
+
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-lg">Stockholders Equity</CardTitle>
@@ -171,14 +180,12 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
                   {renderGrowthIndicator(financials?.equity_growth)}
                 </CardContent>
               </Card>
-      
+
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-lg">Debt to Assets</CardTitle>
                   <div className="flex-shrink-0">
-                    <DebtToAssetsInfo 
-                      debtToAssets={financials?.debt_to_assets || 0}
-                    />
+                    <DebtToAssetsInfo debtToAssets={financials?.debt_to_assets || 0} />
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -195,7 +202,7 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
                   </div>
                 </CardContent>
               </Card>
-      
+
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-lg">Current Ratio</CardTitle>
@@ -229,9 +236,9 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
               </Card>
             </div>
           </div>
-          )}
-        </div>
-      <br/>
+        )}
+      </div>
+      <br />
       <div className="flex items-center justify-between p-4 border-b border-border">
         <div className="flex items-center gap-3">
           <Book className="h-5 w-5 text-primary" />
@@ -239,16 +246,16 @@ const StockFinancials = ({ stockname }: StockFinancialsProps) => {
             Financial Observation
           </CardTitle>
         </div>
-        {/* <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
-          <span className="text-primary text-sm font-medium">₹</span>
-        </div> */}
       </div>
-      <br/>
+      <br />
       <div className="space-y-2 p-4">
-        {formatSummary(financials?.observations ?? `${error} for ${stockname}, Please click on view more option on the financial summary`)}
+        {formatSummary(
+          financials?.observations ??
+            `${error} for ${stockname}, Please click on view more option on the financial summary`
+        )}
       </div>
-      <br/>
-      <Separator/>
+      <br />
+      <Separator />
     </div>
   );
 };

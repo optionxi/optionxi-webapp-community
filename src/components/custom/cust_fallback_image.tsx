@@ -1,4 +1,6 @@
 // components/ui/fallback-image.tsx
+'use client';
+
 import Image from 'next/image';
 import { useState } from 'react';
 

@@ -7,74 +7,50 @@ import CustomScreenerItemLoading from '@/components/custom/cust_screener_item_lo
 import StockDetailsDrawer from '@/components/custom/cust_stock_details_sheet';
 import CustSearchBar from '@/components/custom/cust_searchbar';
 import CustomStockItemHeatMap from '@/components/custom/cust_stock_item_heatmap';
-import { fetchScreenerResults } from '@/lib/supabaseDB/supabase_screener_result';
-import { Button } from '@/components/ui/button'; // Assuming you have a Button component
+import { Button } from '@/components/ui/button';
 
 interface ScreenerResultsPageProps {
-  screenerId: string;
   screenerName: string;
+  stocks: DataStockModel[];
+  total: number;
+  pageSize: number;
+  currentPage: number;
+  sortOrder: 'asc' | 'desc';
+  query: string;
+  loading: boolean;
+  onNavigate: (changes: { q?: string; page?: number; sort?: 'asc' | 'desc' }) => void;
 }
 
-export default function ScreenerResultsPage({ screenerId, screenerName }: ScreenerResultsPageProps) {
-  const [stocks, setStocks] = useState<DataStockModel[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function ScreenerResultsPage({
+  screenerName, stocks, total, pageSize, currentPage, sortOrder, query, loading, onNavigate,
+}: ScreenerResultsPageProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerStock, setDrawerStock] = useState<DataStockModel | null>(null);
-  const [search, setSearch] = useState('');
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalStocks, setTotalStocks] = useState(0);
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc'); // Default to descending order
+  const [search, setSearch] = useState(query);
+  const totalPages = Math.ceil(total / pageSize);
 
-  const pageSize=20;
-  const totalPages = Math.ceil(totalStocks / pageSize);
-
+  // Debounce typing before asking the server again
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const { results, total } = await fetchScreenerResults({
-          screenerId,
-          page: currentPage,
-          pageSize,
-          search, // Pass search term to backend
-          sortBy: sortOrder, // Pass sort order to backend
-        });
-        setStocks(results);
-        setTotalStocks(total);
-      } catch (error) {
-        console.error('Error fetching screener results:', error);
-        setStocks([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, [screenerId, currentPage, pageSize, search, sortOrder]);
+    if (search === query) return;
+    const id = setTimeout(() => onNavigate({ q: search, page: 1 }), 300);
+    return () => clearTimeout(id);
+  }, [search, query, onNavigate]);
 
   const handleStockClick = (stock: DataStockModel) => {
     setDrawerStock(stock);
     setDrawerOpen(true);
   };
 
-  const handleSearchChange = (newSearch: string) => {
-    setSearch(newSearch);
-    setCurrentPage(1); // Reset to the first page when searching
-  };
+  const handlePageChange = (page: number) => onNavigate({ page });
 
-  const handlePageChange = (newPage: number) => {
-    setCurrentPage(newPage);
-  };
-
-  const handleSortToggle = () => {
-    setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
-    setCurrentPage(1); // Reset to the first page when sorting
-  };
+  const handleSortToggle = () =>
+    onNavigate({ sort: sortOrder === 'desc' ? 'asc' : 'desc', page: 1 });
 
   return (
     <div className="flex flex-col">
       <h1 className="text-2xl font-bold mb-4">{screenerName} Results</h1>
       <div className="flex flex-col space-y-4 items-center my-4">
-        <CustSearchBar search={search} setSearch={handleSearchChange} />
+        <CustSearchBar search={search} setSearch={setSearch} />
         <Button variant="outline" size="sm" onClick={handleSortToggle}>
           Sort by Percentage: {sortOrder === 'desc' ? 'High to Low' : 'Low to High'}
         </Button>

@@ -13,8 +13,11 @@ export default function AdminPanelLayout({
   children: React.ReactNode;
 }) {
   const sidebar = useStore(useSidebar, (x) => x);
-  if (!sidebar) return null;
-  const { getOpenState, settings } = sidebar;
+
+  // Store isn't available on the server: use defaults, never hide the page.
+  const isOpen = sidebar?.getOpenState() ?? true;
+  const disabled = sidebar?.settings.disabled ?? false;
+  const offset = !disabled && (isOpen ? "lg:ml-72" : "lg:ml-[90px]");
 
   return (
     <>
@@ -22,7 +25,7 @@ export default function AdminPanelLayout({
       <main
         className={cn(
           "min-h-[calc(100vh_-_56px)] bg-background dark:bg-background transition-[margin-left] ease-in-out duration-300 relative",
-          !settings.disabled && (!getOpenState() ? "lg:ml-[90px]" : "lg:ml-72")
+          offset
         )}
       >
         {children}
@@ -30,11 +33,10 @@ export default function AdminPanelLayout({
       <footer
         className={cn(
           "transition-[margin-left] ease-in-out duration-300 bg-background",
-          !settings.disabled && (!getOpenState() ? "lg:ml-[90px]" : "lg:ml-72")
+          offset
         )}
       >
-        {/* <Footer /> */}
-        <Footer/>
+        <Footer />
       </footer>
       <BottomNavbar />
     </>

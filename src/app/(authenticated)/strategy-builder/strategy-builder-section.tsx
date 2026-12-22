@@ -22,6 +22,13 @@ import { supabase } from "@/lib/supabase/client";
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  INDEX_OPTIONS, LOT_SIZE, RISK_FREE_RATE, STRIKE_SPAN, clampToMarketHours, toDateStr, toTimeStr, combine,
+  findNearestSnapshotTs, fetchExpiries, fetchChainAtTs, fetchLegPrice, fetchCandles,
+  type OptionType, type LegAction, type OptionChainRow, type ChainStrikeRow, type ChainSnapshot,
+  type Leg, type Candle,
+} from "./queries";
+import type { InitialData } from "./initial-data";
 
 /* ────────────────────────────────────────────────────────────────────────
    Icons — tiny inline SVGs, no external dependency.
@@ -81,230 +88,6 @@ function IconChevron(props: { dir: "left" | "right" | "up" | "down"; className?:
 //     </svg>
 //   );
 // }
-
-/* ────────────────────────────────────────────────────────────────────────
-   Types
-   ──────────────────────────────────────────────────────────────────────── */
-
-type OptionType = "CE" | "PE";
-type LegAction = "BUY" | "SELL";
-
-/** Row shape matching public.index_optionchain_historical */
-interface OptionChainRow {
-  id: number;
-  index_name: string;
-  ts: string;
-  expiry_date: string | null;
-  atm_strike: number | null;
-  strike_price: number | null;
-  option_type: OptionType;
-  ltp: number | null;
-  close_price: number | null;
-  bid_price: number | null;
-  ask_price: number | null;
-  oi: number | null;
-  prev_oi: number | null;
-  volume: number | null;
-  iv: number | null;
-}
-
-interface ChainStrikeRow {
-  strike: number;
-  ce: OptionChainRow | null;
-  pe: OptionChainRow | null;
-}
-
-interface ChainSnapshot {
-  ts: string | null;
-  atmStrike: number | null;
-  rows: ChainStrikeRow[];
-}
-
-/** A single leg the user has added to the strategy. Local-only, in-memory. */
-interface Leg {
-  legId: string;
-  strike: number;
-  optionType: OptionType;
-  action: LegAction;
-  lots: number;
-  entryPrice: number;
-  entryIv: number | null;
-  entryTs: string;
-  entryExpiry: string | null;
-  currentPrice: number | null;
-  currentIv: number | null;
-  currentTs: string | null;
-  stale: boolean;
-}
-
-/** Row shape matching public.nifty_ohlcv */
-interface Candle {
-  ts: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number | null;
-}
-
-const INDEX_OPTIONS = ["NIFTY", "BANKNIFTY"] as const;
-
-/** Lot sizes are fixed for now — not user-editable. */
-const LOT_SIZE: Record<string, number> = {
-  NIFTY: 65,
-  BANKNIFTY: 30,
-};
-
-const RISK_FREE_RATE = 0.065; // flat assumption, used only for Greeks / repricing
-
-/** Fixed chain window — no longer user-adjustable. */
-const STRIKE_SPAN = 15;
-
-/** Session bounds — index derivatives only trade within these hours. */
-const MARKET_OPEN = { h: 9, m: 15 };
-const MARKET_CLOSE = { h: 15, m: 30 };
-
-function clampToMarketHours(d: Date): Date {
-  const clamped = new Date(d);
-  const openMin = MARKET_OPEN.h * 60 + MARKET_OPEN.m;
-  const closeMin = MARKET_CLOSE.h * 60 + MARKET_CLOSE.m;
-  const curMin = clamped.getHours() * 60 + clamped.getMinutes();
-  if (curMin < openMin) clamped.setHours(MARKET_OPEN.h, MARKET_OPEN.m, 0, 0);
-  else if (curMin > closeMin) clamped.setHours(MARKET_CLOSE.h, MARKET_CLOSE.m, 0, 0);
-  else clamped.setSeconds(0, 0);
-  return clamped;
-}
-
-/* ────────────────────────────────────────────────────────────────────────
-   Supabase queries (all read-only)
-   ──────────────────────────────────────────────────────────────────────── */
-
-const CHAIN_TABLE = "index_optionchain_historical";
-const CANDLE_TABLE = "nifty_ohlcv";
-
-/**
- * Snapshots are whatever timestamps happen to exist in the historical table.
- * Given a target instant we find the closest actual snapshot: first look
- * at-or-before the target, then fall back to the closest one after it.
- */
-async function findNearestSnapshotTs(indexName: string, targetIso: string): Promise<string | null> {
-  const before = await supabase
-    .from(CHAIN_TABLE)
-    .select("ts")
-    .eq("index_name", indexName)
-    .lte("ts", targetIso)
-    .order("ts", { ascending: false })
-    .limit(1);
-  if (before.error) throw before.error;
-  if (before.data && before.data.length > 0) return before.data[0].ts as string;
-
-  const after = await supabase
-    .from(CHAIN_TABLE)
-    .select("ts")
-    .eq("index_name", indexName)
-    .gt("ts", targetIso)
-    .order("ts", { ascending: true })
-    .limit(1);
-  if (after.error) throw after.error;
-  if (after.data && after.data.length > 0) return after.data[0].ts as string;
-
-  return null;
-}
-
-/** List distinct expiry dates available for an index. */
-async function fetchExpiries(indexName: string): Promise<{ expiries: string[]; latestDate: string | null }> {
-  const { data, error } = await supabase.rpc("get_index_expiries", { p_index_name: indexName });
-  if (error) throw error;
-  const expiries = (data ?? []).map((r: { expiry_date: string }) => r.expiry_date);
-  return { expiries, latestDate: null };
-}
-
-/** Fetch the full CE/PE chain for a given index+expiry at a specific snapshot ts. */
-async function fetchChainAtTs(indexName: string, expiryDate: string, ts: string): Promise<ChainSnapshot> {
-  const { data, error } = await supabase
-    .from(CHAIN_TABLE)
-    .select("*")
-    .eq("index_name", indexName)
-    .eq("expiry_date", expiryDate)
-    .eq("ts", ts)
-    .order("strike_price", { ascending: true });
-  if (error) throw error;
-
-  const rows = (data ?? []) as OptionChainRow[];
-  const byStrike = new Map<number, ChainStrikeRow>();
-  let atmStrike: number | null = null;
-
-  for (const row of rows) {
-    if (row.strike_price == null) continue;
-    if (row.atm_strike != null) atmStrike = row.atm_strike;
-    const strike = Number(row.strike_price);
-    const existing = byStrike.get(strike) ?? { strike, ce: null, pe: null };
-    if (row.option_type === "CE") existing.ce = row;
-    if (row.option_type === "PE") existing.pe = row;
-    byStrike.set(strike, existing);
-  }
-
-  const sorted = Array.from(byStrike.values()).sort((a, b) => a.strike - b.strike);
-  return { ts: rows.length ? ts : null, atmStrike, rows: sorted };
-}
-
-/** Look up a single strike/option_type's row at (or before) a given ts, for repricing a leg. */
-async function fetchLegPrice(
-  indexName: string,
-  expiryDate: string | null,
-  strike: number,
-  optionType: OptionType,
-  ts: string
-): Promise<{ price: number | null; iv: number | null; ts: string | null }> {
-  let query = supabase
-    .from(CHAIN_TABLE)
-    .select("ltp, close_price, iv, ts")
-    .eq("index_name", indexName)
-    .eq("strike_price", strike)
-    .eq("option_type", optionType)
-    .lte("ts", ts)
-    .order("ts", { ascending: false })
-    .limit(1);
-  if (expiryDate) query = query.eq("expiry_date", expiryDate);
-
-  const { data, error } = await query;
-  if (error) throw error;
-  if (data && data.length > 0) {
-    const row = data[0];
-    const price = row.ltp ?? row.close_price ?? null;
-    return {
-      price: price != null ? Number(price) : null,
-      iv: row.iv != null ? Number(row.iv) : null,
-      ts: row.ts as string,
-    };
-  }
-  return { price: null, iv: null, ts: null };
-}
-
-/** Fetch the session's 5-minute candles for an index on a given calendar date. */
-async function fetchCandles(symbol: string, dateStr: string): Promise<Candle[]> {
-  const dayStart = new Date(`${dateStr}T00:00:00`).toISOString();
-  const dayEnd = new Date(`${dateStr}T23:59:59`).toISOString();
-  const { data, error } = await supabase
-    .from(CANDLE_TABLE)
-    .select("ts, open, high, low, close, volume")
-    .eq("symbol", symbol)
-    .gte("ts", dayStart)
-    .lte("ts", dayEnd)
-    .order("ts", { ascending: true })
-    .limit(300);
-  if (error) throw error;
-  return (data ?? [])
-    .filter((r) => r.open != null && r.high != null && r.low != null && r.close != null)
-    .map((r) => ({
-      ts: r.ts as string,
-      open: Number(r.open),
-      high: Number(r.high),
-      low: Number(r.low),
-      close: Number(r.close),
-      volume: r.volume != null ? Number(r.volume) : null,
-    }));
-}
 
 /* ────────────────────────────────────────────────────────────────────────
    Black-Scholes helpers (used for Greeks + "what-if" repricing on the chart)
@@ -373,8 +156,7 @@ function bsGreeks(spot: number, strike: number, T: number, sigma: number, r: num
 
 /** Fractional days remaining to an expiry date, assuming a 15:30 close. */
 function daysToExpiry(expiryDate: string, asOf: Date): number {
-  const [y, m, d] = expiryDate.split("-").map(Number);
-  const close = new Date(y, (m || 1) - 1, d || 1, 15, 30, 0, 0);
+  const close = new Date(`${expiryDate}T15:30:00+05:30`);
   const diffMs = close.getTime() - asOf.getTime();
   return Math.max(0, diffMs / (1000 * 60 * 60 * 24));
 }
@@ -484,19 +266,8 @@ function pad(n: number): string {
   return n.toString().padStart(2, "0");
 }
 
-function toDateStr(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
-function toTimeStr(d: Date): string {
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
-function combine(dateStr: string, timeStr: string): Date {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const [hh, mm] = timeStr.split(":").map(Number);
-  return new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0);
-}
 
 /** Estimate the strike step so STRIKE_SPAN means "N strikes on each side of ATM", not points. */
 function stepGuess(rows: ChainStrikeRow[], atm: number): number {
@@ -547,7 +318,7 @@ function ChainSkeleton() {
 
 function CardSkeleton({ lines = 3 }: { lines?: number }) {
   return (
-    <div className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
       <Block className="h-3 w-24" />
       <Block className="h-8 w-36" />
       {Array.from({ length: lines }).map((_, i) => (
@@ -559,7 +330,7 @@ function CardSkeleton({ lines = 3 }: { lines?: number }) {
 
 function ChartSkeleton() {
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
       <Block className="mb-2 h-3 w-32" />
       <Block className="h-[220px] w-full" />
     </div>
@@ -599,7 +370,7 @@ function TradeCell({
           </div>
         )}
       </div>
-      <div className="flex overflow-hidden rounded-lg border border-slate-200 shadow-sm dark:border-slate-700">
+      <div className="flex overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
         <button
           disabled={disabled}
           onClick={() => onTrade("BUY")}
@@ -648,13 +419,18 @@ function ChainTable({
       ? rows.filter((r) => Math.abs(r.strike - atmStrike) <= STRIKE_SPAN * stepGuess(rows, atmStrike))
       : rows;
 
+  const maxOi = Math.max(1, ...visible.flatMap((r) => [r.ce?.oi ?? 0, r.pe?.oi ?? 0]));
+  const oiBar = (oi: number | null | undefined, side: "left" | "right", color: string) => (
+    <span aria-hidden className={`absolute bottom-0 h-1 ${color}`} style={{ [side]: 0, width: `${((oi ?? 0) / maxOi) * 100}%` }} />
+  );
+
   const greeksFor = (row: OptionChainRow | null, type: OptionType): Greeks | null => {
     if (!row || row.iv == null || spot == null) return null;
     return bsGreeks(spot, row.strike_price ?? 0, yearsToExpiry, row.iv / 100, RISK_FREE_RATE, type);
   };
 
   return (
-    <div className="flex max-h-[75vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex max-h-[75vh] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="h-0.5 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
         {refreshing && <div className="h-full w-2/5 animate-pulse bg-amber-500 dark:bg-amber-400" />}
       </div>
@@ -690,7 +466,8 @@ function ChainTable({
                   isAtm ? "bg-amber-50 dark:bg-amber-500/10" : ""
                 }`}
               >
-                <div className="flex items-center justify-between px-3 py-1.5">
+                <div className="relative flex items-center justify-between px-3 py-1.5">
+                  {oiBar(row.ce?.oi, "right", "bg-blue-500/50")}
                   <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500">{fmtInt(row.ce?.oi)}</span>
                   <TradeCell
                     row={row.ce}
@@ -709,7 +486,8 @@ function ChainTable({
                   {row.strike}
                 </div>
 
-                <div className="flex items-center justify-between px-3 py-1.5">
+                <div className="relative flex items-center justify-between px-3 py-1.5">
+                  {oiBar(row.pe?.oi, "left", "bg-teal-500/50")}
                   <TradeCell
                     row={row.pe}
                     side="PE"
@@ -762,7 +540,7 @@ function TimeControls({
 }) {
   const STEP_BUTTONS = [-15, -5, 5, 15];
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
           <span>Date</span>
@@ -800,11 +578,7 @@ function TimeControls({
           <button
             key={m}
             onClick={() => onStep(m)}
-            className={`rounded-lg border border-slate-200 px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition dark:border-slate-700 ${
-              m < 0
-                ? "text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
-                : "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
-            }`}
+            className={`rounded-lg border border-slate-200 px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition dark:border-slate-700 text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800`}
           >
             {m > 0 ? `+${m}m` : `${m}m`}
           </button>
@@ -822,7 +596,7 @@ function TimeControls({
         {loading
           ? "Fetching snapshot…"
           : snapshotTs
-          ? `Snapshot ${new Date(snapshotTs).toLocaleString("en-IN", {
+          ? `Snapshot ${new Date(snapshotTs).toLocaleString("en-IN", { timeZone: "Asia/Kolkata",
               day: "2-digit",
               month: "short",
               hour: "2-digit",
@@ -866,7 +640,7 @@ function CandleChart({
 
   if (candles.length === 0) {
     return (
-      <div className="flex h-[220px] flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-slate-300 bg-white/50 text-center dark:border-slate-700 dark:bg-slate-900/50">
+      <div className="flex h-[220px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-white/50 text-center dark:border-slate-700 dark:bg-slate-900/50">
         <span className="text-xs text-slate-500 dark:text-slate-400">No 5-min candles for this session yet</span>
         <span className="text-[10px] text-slate-400 dark:text-slate-500">Try a different date for {symbol}</span>
       </div>
@@ -923,7 +697,7 @@ function CandleChart({
   const hovered = candles[hoverIdx ?? nearestIdx];
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold text-slate-900 dark:text-slate-100">{symbol} · 5m</span>
         {hovered && (
@@ -1010,8 +784,8 @@ function CandleChart({
       </svg>
 
       <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-slate-400 dark:text-slate-500">
-        <span>{new Date(candles[0].ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>
-        <span>{new Date(candles[n - 1].ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>
+        <span>{new Date(candles[0].ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}</span>
+        <span>{new Date(candles[n - 1].ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}</span>
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-3 text-[10px] text-slate-400 dark:text-slate-500">
@@ -1077,7 +851,7 @@ function PnLSummary({
   );
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Total P&amp;L</span>
         <span className="text-[10px] text-slate-400 dark:text-slate-500">
@@ -1238,7 +1012,7 @@ function PayoffChart({
 
   if (legs.length === 0) {
     return (
-      <div className="flex h-[200px] flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-slate-300 bg-white/50 text-center dark:border-slate-700 dark:bg-slate-900/50">
+      <div className="flex h-[200px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-white/50 text-center dark:border-slate-700 dark:bg-slate-900/50">
         <span className="text-xs text-slate-500 dark:text-slate-400">No legs yet</span>
         <span className="text-[10px] text-slate-400 dark:text-slate-500">Use the buy / sell pills in the chain to build a payoff</span>
       </div>
@@ -1248,7 +1022,7 @@ function PayoffChart({
   const metrics = computeStrategyMetrics(legs, lotSize);
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
       <div className="mb-1 flex items-center justify-between">
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Payoff — today vs expiry</span>
         {metrics && (
@@ -1451,7 +1225,7 @@ function PositionsCartButton({ legCount, totalPnl, allPriced, onClick }:{
   return (
     <button
       onClick={onClick}
-      className={`fixed bottom-6 right-6 z-[70] mb-[60px] flex items-center gap-2.5 rounded-2xl border px-4 py-3 shadow-lg backdrop-blur transition hover:-translate-y-0.5 hover:shadow-xl md:mb-0
+      className={`fixed bottom-6 right-6 z-[70] mb-[60px] flex items-center gap-2.5 rounded-lg border px-4 py-3 shadow-lg backdrop-blur transition hover:-translate-y-0.5 hover:shadow-xl md:mb-0
         ${positive ? "border-emerald-300/60 bg-emerald-500/95 text-white dark:border-emerald-400/40" :
           negative ? "border-rose-300/60 bg-rose-500/95 text-white dark:border-rose-400/40" :
           "border-slate-200 bg-slate-900 text-white dark:border-slate-700 dark:bg-slate-100 dark:text-slate-900"}`}
@@ -1638,7 +1412,13 @@ function Header({
   lotSize,
   showGreeks,
   onToggleGreeks,
+  spot,
+  atm,
+  days,
 }: {
+  spot: number | null;
+  atm: number | null;
+  days: number;
   indexName: string;
   onIndexChange: (v: string) => void;
   expiries: string[];
@@ -1650,15 +1430,12 @@ function Header({
   onToggleGreeks: () => void;
 }) {
   return (
-    <header className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-4">
-      <div className="flex items-center gap-2.5">
-        {/* <LogoMark className="h-8 w-8 shrink-0" /> */}
-        <div>
-          <h1 className="text-base font-bold leading-tight text-slate-900 dark:text-slate-100">Strategy Builder</h1>
-          <p className="text-[11px] leading-tight text-slate-400 dark:text-slate-500">
-            Historical option-chain simulator · positions live in this tab only
-          </p>
-        </div>
+    <header className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 sm:p-4">
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
+        <h1 className="font-mono text-4xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-slate-100">{fmt(spot)}</h1>
+        <span>{indexName} spot</span>
+        <span>ATM {atm ?? "—"}</span>
+        <span>{days.toFixed(1)} days to expiry</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -1669,7 +1446,7 @@ function Header({
               onClick={() => onIndexChange(idx)}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 indexName === idx
-                  ? "bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950"
+                  ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
                   : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
               }`}
             >
@@ -1727,25 +1504,25 @@ function Header({
    Page
    ──────────────────────────────────────────────────────────────────────── */
 
-export default function StrategyBuilder() {
-  const [indexName, setIndexName] = useState<string>(INDEX_OPTIONS[0]);
-  const [expiries, setExpiries] = useState<string[]>([]);
-  const [expiryDate, setExpiryDate] = useState<string>("");
+export default function StrategyBuilder({ initial }: { initial: InitialData }) {
+  const [indexName, setIndexName] = useState<string>(initial.indexName);
+  const [expiries, setExpiries] = useState<string[]>(initial.expiries);
+  const [expiryDate, setExpiryDate] = useState<string>(initial.expiryDate);
   const lotSize = LOT_SIZE[indexName] ?? 1;
   const [showGreeks, setShowGreeks] = useState<boolean>(true);
 
-  const [asOf, setAsOf] = useState<Date>(() => clampToMarketHours(new Date()));
-  const [dateStr, setDateStr] = useState<string>(() => toDateStr(clampToMarketHours(new Date())));
-  const [timeStr, setTimeStr] = useState<string>(() => toTimeStr(clampToMarketHours(new Date())));
+  const [asOf, setAsOf] = useState<Date>(() => new Date(initial.asOf));
+  const [dateStr, setDateStr] = useState(() => toDateStr(new Date(initial.asOf)));
+  const [timeStr, setTimeStr] = useState(() => toTimeStr(new Date(initial.asOf)));
 
-  const [chain, setChain] = useState<ChainSnapshot>({ ts: null, atmStrike: null, rows: [] });
+  const [chain, setChain] = useState<ChainSnapshot>(initial.chain);
   const [legs, setLegs] = useState<Leg[]>([]);
   const [loadingChain, setLoadingChain] = useState(false);
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(true);
   const [loadingExpiries, setLoadingExpiries] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initial.error);
 
-  const [candles, setCandles] = useState<Candle[]>([]);
+  const [candles, setCandles] = useState<Candle[]>(initial.candles);
   const [loadingCandles, setLoadingCandles] = useState(false);
 
   const [cartOpen, setCartOpen] = useState(false);
@@ -1753,12 +1530,16 @@ export default function StrategyBuilder() {
   // Load expiries whenever the index changes; clear legs since they belong
   // to a single index's chain only.
   useEffect(() => {
+    if (indexName === initial.indexName && expiries === initial.expiries) {
+      setLoadingExpiries(false);
+      return;
+    }
     let cancelled = false;
     setLoadingExpiries(true);
     setLegs([]);
     setHasLoadedOnce(false);
     // Replace lines ~913–925 in strategy-builder-section.tsx
-    fetchExpiries(indexName)
+    fetchExpiries(supabase, indexName)
       .then(({ expiries: list }) => {
         if (cancelled) return;
         setExpiries(list);
@@ -1782,12 +1563,12 @@ export default function StrategyBuilder() {
     setLoadingChain(true);
     setError(null);
     try {
-      const nearestTs = await findNearestSnapshotTs(index, targetDate.toISOString());
+      const nearestTs = await findNearestSnapshotTs(supabase, index, targetDate.toISOString());
       if (!nearestTs) {
         setChain({ ts: null, atmStrike: null, rows: [] });
         return;
       }
-      const snapshot = await fetchChainAtTs(index, expiry, nearestTs);
+      const snapshot = await fetchChainAtTs(supabase, index, expiry, nearestTs);
       setChain(snapshot);
 
       const repriceTs = snapshot.ts ?? nearestTs;
@@ -1796,7 +1577,7 @@ export default function StrategyBuilder() {
         Promise.all(
           current.map(async (leg) => {
             try {
-              const { price, iv, ts } = await fetchLegPrice(index, leg.entryExpiry, leg.strike, leg.optionType, repriceTs);
+              const { price, iv, ts } = await fetchLegPrice(supabase, index, leg.entryExpiry, leg.strike, leg.optionType, repriceTs);
               return { ...leg, currentPrice: price, currentIv: iv, currentTs: ts, stale: price == null };
             } catch {
               return { ...leg, stale: true };
@@ -1816,6 +1597,7 @@ export default function StrategyBuilder() {
   // Reload the chain whenever the index, expiry, or as-of instant changes.
   useEffect(() => {
     if (!expiryDate) return;
+    if (chain === initial.chain && expiryDate === initial.expiryDate && asOf.toISOString() === initial.asOf) return;
     loadChain(asOf, indexName, expiryDate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asOf, indexName, expiryDate]);
@@ -1832,9 +1614,13 @@ export default function StrategyBuilder() {
 
   // Reload the day's candles whenever the index or calendar date changes.
   useEffect(() => {
+    if (candles === initial.candles && indexName === initial.indexName && dateStr === toDateStr(new Date(initial.asOf))) {
+      setLoadingCandles(false);
+      return;
+    }
     let cancelled = false;
     setLoadingCandles(true);
-    fetchCandles(indexName, dateStr)
+    fetchCandles(supabase, indexName, dateStr)
       .then((list) => !cancelled && setCandles(list))
       .catch(() => !cancelled && setCandles([]))
       .finally(() => !cancelled && setLoadingCandles(false));
@@ -1842,6 +1628,12 @@ export default function StrategyBuilder() {
       cancelled = true;
     };
   }, [indexName, dateStr]);
+
+  // Keep the URL shareable: a reload or curl of it renders the same view.
+  useEffect(() => {
+    const q = new URLSearchParams({ index: indexName, date: dateStr, time: timeStr });
+    window.history.replaceState(window.history.state, "", `?${q}`);
+  }, [indexName, dateStr, timeStr]);
 
   function applyAsOf(next: Date) {
     const clamped = clampToMarketHours(next);
@@ -1907,7 +1699,7 @@ export default function StrategyBuilder() {
 
   const nowLabel = useMemo(
     () =>
-      asOf.toLocaleString("en-IN", {
+      asOf.toLocaleString("en-IN", { timeZone: "Asia/Kolkata",
         weekday: "short",
         day: "2-digit",
         month: "short",
@@ -1945,18 +1737,10 @@ export default function StrategyBuilder() {
         lotSize={lotSize}
         showGreeks={showGreeks}
         onToggleGreeks={() => setShowGreeks((v) => !v)}
+        spot={estSpot}
+        atm={chain.atmStrike}
+        days={remainingDays}
       />
-
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <span className="font-semibold text-slate-900 dark:text-slate-100">{indexName}</span>
-        <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-          Spot <span className="font-semibold text-slate-900 dark:text-slate-100">{estSpot != null ? fmt(estSpot, 2) : "—"}</span>
-        </span>
-        <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-          ATM <span className="font-semibold text-amber-600 dark:text-amber-400">{chain.atmStrike ?? "—"}</span>
-        </span>
-        <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500">{remainingDays.toFixed(1)}d to expiry</span>
-      </div>
 
       <TimeControls
         dateValue={dateStr}
@@ -1970,22 +1754,14 @@ export default function StrategyBuilder() {
         onPrevDay={() => stepDay(-1)}
       />
 
-      <CandleChart
-        symbol={indexName}
-        candles={candles}
-        legs={legs}
-        asOf={asOf}
-        onSelectTime={(d) => applyAsOf(d)}
-        loading={loadingCandles}
-      />
-
       {error && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-600 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400">
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-600 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400">
           {error}
         </div>
       )}
 
       <div className="grid flex-1 grid-cols-1 gap-3 lg:grid-cols-[1fr_380px] lg:items-start">
+        <div className="flex min-w-0 flex-col gap-3">
         <ChainTable
           rows={chain.rows}
           atmStrike={chain.atmStrike}
@@ -1996,6 +1772,15 @@ export default function StrategyBuilder() {
           loading={showChainSkeleton}
           refreshing={loadingChain && hasLoadedOnce}
         />
+      <CandleChart
+        symbol={indexName}
+        candles={candles}
+        legs={legs}
+        asOf={asOf}
+        onSelectTime={(d) => applyAsOf(d)}
+        loading={loadingCandles}
+      />
+        </div>
 
         <div className="flex flex-col gap-3 lg:sticky lg:top-4">
           {showRailSkeleton ? (

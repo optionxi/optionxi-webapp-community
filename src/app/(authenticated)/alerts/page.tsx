@@ -1,33 +1,16 @@
-import Link from "next/link";
-import { ContentLayout } from "@/components/admin-panel/content-layout";
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator
-} from "@/components/ui/breadcrumb";
-import AlertsSection from "./alert-section";
+import type { Metadata } from 'next'
+import { ContentLayout } from '@/components/admin-panel/content-layout'
+import AlertsView from './alerts-view'
+import { parseFilters, type SearchParams } from './alerts-params'
 
-export default function AlertsPage() {
+export const dynamic = 'force-dynamic'
+export const metadata: Metadata = { title: 'Stock Alerts - OptionXi', description: 'Latest bullish and bearish stock alerts' }
+
+export default async function AlertsPage({ searchParams }: { searchParams: SearchParams }) {
+  const filters = parseFilters(await searchParams)
   return (
     <ContentLayout title="Alerts">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink asChild>
-              <Link href="/">Home</Link>
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>Alerts</BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
-      <br/>
-      <AlertsSection/>
+      <AlertsView base="/alerts" filters={filters} />
     </ContentLayout>
-  );
+  )
 }
